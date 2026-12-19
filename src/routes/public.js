@@ -1,0 +1,112 @@
+const router = require("express").Router();
+const Product = require("../models/Product");
+const Category = require("../models/Category");
+const Order = require("../models/Order");
+
+router.get("/categories", async (req, res) =>
+  res.json(await Category.find().sort("name"))
+);
+router.get("/products", async (req, res) => {
+  const { category, search, featured, sort = "newest" } = req.query;
+  const filter = { active: true };
+  if (category) filter.category = category;
+  if (featured === "true") filter.featured = true;
+  if (search) filter.name = { $regex: search, $options: "i" };
+  const sortBy =
+    sort === "price_asc"
+      ? { price: 1 }
+      : sort === "price_desc"
+      ? { price: -1 }
+      : { createdAt: -1 };
+  const products = await Product.find(filter).populate("category").sort(sortBy);
+  res.json(products);
+});
+router.get("/products/:id", async (req, res) => {
+  const product = await Product.findOne({
+    $or: [
+      { _id: req.params.id.match(/^[0-9a-fA-F]{24}$/) ? req.params.id : null },
+      { slug: req.params.id },
+    ],
+    active: true,
+  }).populate("category");
+  if (!product) return res.status(404).json({ message: "محصول پیدا نشد." });
+  res.json(product);
+});
+router.post("/orders", async (req, res) => {
+  const { customer, items, paymentMethod, note } = req.body;
+  if (
+    !customer?.name ||
+    !/^09\d{9}$/.test(customer.phone || "") ||
+    !customer.address ||
+    !Array.isArray(items) ||
+    !items.length
+  )
+    return res
+      .status(400)
+      .json({ message: "اطلاعات سفارش کامل یا معتبر نیست." });
+  const ids = items.map((i) => i.productId);
+  const products = await Product.find({ _id: { $in: ids }, active: true });
+  if (products.length !== items.length)
+    return res
+      .status(400)
+      .json({ message: "یکی از محصولات دیگر در دسترس نیست." });
+  const orderItems = items.map((item) => {
+    const p = products.find((x) => x._id.toString() === item.productId);
+    const quantity = Math.max(1, Math.floor(Number(item.quantity) || 1));
+    if (p.stock < quantity)
+      throw Object.assign(new Error(`موجودی ${p.name} کافی نیست.`), {
+        status: 400,
+      });
+    return {
+      product: p._id,
+      name: p.name,
+      image: p.image,
+      price: p.price,
+      quantity,
+    };
+  });
+  for (const item of orderItems)
+    await Product.updateOne(
+      { _id: item.product },
+      { $inc: { stock: -item.quantity } }
+    );
+  const subtotal = orderItems.reduce((sum, i) => sum + i.price * i.quantity, 0);
+  const order = await Order.create({
+    orderNumber: `KH-${Date.now().toString().slice(-8)}`,
+    customer,
+    items: orderItems,
+    subtotal,
+    shipping: subtotal >= 1500000 ? 0 : 75000,
+    total: subtotal + (subtotal >= 1500000 ? 0 : 75000),
+    paymentMethod: paymentMethod || "cash_on_delivery",
+    note,
+  });
+  // Push the new order to authenticated admin streams only after MongoDB saved it.
+  const event = {
+    _id: order._id,
+    orderNumber: order.orderNumber,
+    customer: order.customer,
+    items: order.items,
+    subtotal: order.subtotal,
+    shipping: order.shipping,
+    total: order.total,
+    paymentMethod: order.paymentMethod,
+    status: order.status,
+    note: order.note,
+    createdAt: order.createdAt
+  };
+  const adminStreams = req.app.locals.adminStreams;
+  if (adminStreams) {
+    const payload = `event: order:new\ndata: ${JSON.stringify(event)}\n\n`;
+    for (const client of adminStreams) {
+      try { client.write(payload); } catch { adminStreams.delete(client); }
+    }
+  }
+
+  res.status(201).json({
+    message: "سفارش شما با موفقیت ثبت شد.",
+    orderNumber: order.orderNumber,
+    total: order.total,
+  });
+});
+module.exports = router;
