@@ -1,0 +1,13 @@
+{
+    "app": "abutorabnuts-back",
+    "port": 5000,
+    "build": {
+      "location": "iran"
+    },
+    "disks": [
+      {
+        "name": "uploads",
+        "mountTo": "/app/uploads"
+      }
+    ]
+  }

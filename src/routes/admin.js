@@ -13,6 +13,8 @@ const User = require('../models/User');
 const Product = require('../models/Product');
 const Category = require('../models/Category');
 const Order = require('../models/Order');
+const PushSubscription = require('../models/PushSubscription');
+const { isPushConfigured } = require('../services/push');
 
 router.post('/login', async (req,res) => {
   const { email, password } = req.body;
@@ -21,6 +23,39 @@ router.post('/login', async (req,res) => {
   res.json({ token: jwt.sign({ id: user._id, role: user.role }, process.env.JWT_SECRET, { expiresIn: '12h' }), admin: { name: user.name, email: user.email } });
 });
 router.use(auth);
+
+// Web Push setup is restricted to authenticated administrators.
+router.get('/push/vapid-public', (req, res) => {
+  if (!isPushConfigured()) {
+    return res.status(503).json({ message: 'کلیدهای اعلان مرورگر روی سرور تنظیم نشده‌اند.' });
+  }
+  res.json({ publicKey: process.env.VAPID_PUBLIC_KEY });
+});
+
+router.post('/push/subscribe', async (req, res) => {
+  const subscription = req.body;
+  if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
+    return res.status(400).json({ message: 'اطلاعات اشتراک مرورگر معتبر نیست.' });
+  }
+  await PushSubscription.findOneAndUpdate(
+    { endpoint: subscription.endpoint },
+    {
+      adminId: req.admin.id,
+      endpoint: subscription.endpoint,
+      keys: { p256dh: subscription.keys.p256dh, auth: subscription.keys.auth },
+    },
+    { upsert: true, new: true, setDefaultsOnInsert: true }
+  );
+  res.status(201).json({ message: 'اعلان‌های مرورگر فعال شدند.' });
+});
+
+router.delete('/push/subscribe', async (req, res) => {
+  const endpoint = req.body?.endpoint;
+  if (endpoint) {
+    await PushSubscription.deleteOne({ endpoint, adminId: req.admin.id });
+  }
+  res.json({ message: 'اشتراک اعلان حذف شد.' });
+});
 
 // Authenticated server-sent event stream for live order notifications.
 router.get('/events', (req, res) => {

@@ -2,6 +2,7 @@ const router = require("express").Router();
 const Product = require("../models/Product");
 const Category = require("../models/Category");
 const Order = require("../models/Order");
+const { sendNewOrderPush } = require("../services/push");
 
 router.get("/categories", async (req, res) =>
   res.json(await Category.find().sort("name"))
@@ -102,6 +103,11 @@ router.post("/orders", async (req, res) => {
       try { client.write(payload); } catch { adminStreams.delete(client); }
     }
   }
+
+  // Browser push also reaches the admin when the dashboard is not open.
+  sendNewOrderPush(event).catch((error) =>
+    console.error("Could not send new-order push:", error.message)
+  );
 
   res.status(201).json({
     message: "سفارش شما با موفقیت ثبت شد.",
