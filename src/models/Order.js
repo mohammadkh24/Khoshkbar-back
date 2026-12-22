@@ -6,6 +6,8 @@ const itemSchema = new mongoose.Schema(
     image: String,
     price: Number,
     quantity: Number,
+    variantId: String,
+    variantLabel: String,
   },
   { _id: false }
 );

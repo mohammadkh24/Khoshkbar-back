@@ -47,30 +47,71 @@ router.post("/orders", async (req, res) => {
       .json({ message: "اطلاعات سفارش کامل یا معتبر نیست." });
   const ids = items.map((i) => i.productId);
   const products = await Product.find({ _id: { $in: ids }, active: true });
-  if (products.length !== items.length)
+  if (products.length !== new Set(ids.map(String)).size)
     return res
       .status(400)
       .json({ message: "یکی از محصولات دیگر در دسترس نیست." });
   const orderItems = items.map((item) => {
     const p = products.find((x) => x._id.toString() === item.productId);
     const quantity = Math.max(1, Math.floor(Number(item.quantity) || 1));
-    if (p.stock < quantity)
+    let price = p.price;
+    let variantId = "";
+    let variantLabel = "";
+    if (p.saleType === "weight") {
+      const option = p.weightOptions.id(item.variantId);
+      if (!option)
+        throw Object.assign(
+          new Error(`وزن انتخاب‌شده برای ${p.name} معتبر نیست.`),
+          { status: 400 }
+        );
+      if (option.stock < quantity)
+        throw Object.assign(
+          new Error(`موجودی ${p.name} (${option.label}) کافی نیست.`),
+          { status: 400 }
+        );
+      price = option.price;
+      variantId = option._id.toString();
+      variantLabel = option.label;
+    } else if (p.stock < quantity) {
       throw Object.assign(new Error(`موجودی ${p.name} کافی نیست.`), {
         status: 400,
       });
+    }
     return {
       product: p._id,
       name: p.name,
       image: p.image,
-      price: p.price,
+      price,
       quantity,
+      variantId,
+      variantLabel,
     };
   });
-  for (const item of orderItems)
-    await Product.updateOne(
-      { _id: item.product },
-      { $inc: { stock: -item.quantity } }
-    );
+  for (const item of orderItems) {
+    if (item.variantId) {
+      const updated = await Product.updateOne(
+        {
+          _id: item.product,
+          "weightOptions._id": item.variantId,
+          "weightOptions.stock": { $gte: item.quantity },
+        },
+        { $inc: { "weightOptions.$.stock": -item.quantity } }
+      );
+      if (!updated.modifiedCount)
+        throw Object.assign(new Error(`موجودی ${item.name} کافی نیست.`), {
+          status: 400,
+        });
+    } else {
+      const updated = await Product.updateOne(
+        { _id: item.product, stock: { $gte: item.quantity } },
+        { $inc: { stock: -item.quantity } }
+      );
+      if (!updated.modifiedCount)
+        throw Object.assign(new Error(`موجودی ${item.name} کافی نیست.`), {
+          status: 400,
+        });
+    }
+  }
   const subtotal = orderItems.reduce((sum, i) => sum + i.price * i.quantity, 0);
   const order = await Order.create({
     orderNumber: `KH-${Date.now().toString().slice(-8)}`,
@@ -94,13 +135,17 @@ router.post("/orders", async (req, res) => {
     paymentMethod: order.paymentMethod,
     status: order.status,
     note: order.note,
-    createdAt: order.createdAt
+    createdAt: order.createdAt,
   };
   const adminStreams = req.app.locals.adminStreams;
   if (adminStreams) {
     const payload = `event: order:new\ndata: ${JSON.stringify(event)}\n\n`;
     for (const client of adminStreams) {
-      try { client.write(payload); } catch { adminStreams.delete(client); }
+      try {
+        client.write(payload);
+      } catch {
+        adminStreams.delete(client);
+      }
     }
   }
 
