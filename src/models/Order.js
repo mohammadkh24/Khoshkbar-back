@@ -1,7 +1,12 @@
+
 const mongoose = require("mongoose");
+
 const itemSchema = new mongoose.Schema(
   {
-    product: { type: mongoose.Schema.Types.ObjectId, ref: "Product" },
+    product: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Product",
+    },
     name: String,
     image: String,
     price: Number,
@@ -11,20 +16,47 @@ const itemSchema = new mongoose.Schema(
   },
   { _id: false }
 );
+
 const schema = new mongoose.Schema(
   {
-    orderNumber: { type: String, unique: true },
+    orderNumber: {
+      type: String,
+      unique: true,
+    },
+
     customer: {
       name: String,
       phone: String,
       address: String,
       postalCode: String,
     },
+
     items: [itemSchema],
+
     subtotal: Number,
-    shipping: { type: Number, default: 0 },
+
+    shipping: {
+      type: Number,
+      default: 0,
+    },
+
     total: Number,
-    paymentMethod: { type: String, default: "cash_on_delivery" },
+
+    // Selected payment method
+    paymentMethod: {
+      type: String,
+      enum: ["online", "cash_on_delivery"],
+      default: "online",
+    },
+
+    // Payment confirmation status
+    paymentStatus: {
+      type: String,
+      enum: ["pending", "unpaid", "paid", "failed"],
+      default: "pending",
+    },
+
+    // Order processing status
     status: {
       type: String,
       enum: [
@@ -37,8 +69,10 @@ const schema = new mongoose.Schema(
       ],
       default: "pending",
     },
+
     note: String,
   },
   { timestamps: true }
 );
+
 module.exports = mongoose.model("Order", schema);

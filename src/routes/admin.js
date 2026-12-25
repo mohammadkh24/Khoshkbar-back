@@ -14,6 +14,7 @@ const User = require("../models/User");
 const Product = require("../models/Product");
 const Category = require("../models/Category");
 const Order = require("../models/Order");
+const StoreSettings = require("../models/StoreSettings");
 const PushSubscription = require("../models/PushSubscription");
 const { isPushConfigured } = require("../services/push");
 
@@ -35,7 +36,146 @@ router.post("/login", async (req, res) => {
 
 router.use(auth);
 
-// Web Push setup is restricted to authenticated administrators.
+// Store settings
+async function getStoreSettings() {
+  return StoreSettings.findOneAndUpdate(
+    { key: "main" },
+    {
+      $setOnInsert: {
+        shippingCost: 75000,
+        freeShippingThreshold: 1500000,
+        paymentMethods: {
+          online: true,
+          cashOnDelivery: false,
+        },
+      },
+    },
+    {
+      new: true,
+      upsert: true,
+      setDefaultsOnInsert: true,
+    }
+  );
+}
+
+router.get("/settings", async (_req, res) => {
+  const settings = await getStoreSettings();
+  res.json(settings);
+});
+
+
+router.put("/settings", async (req, res) => {
+  try {
+    // ابتدا مطمئن می‌شویم تنظیمات فروشگاه وجود دارند.
+    const currentSettings = await getStoreSettings();
+    const updates = {};
+
+    // Shipping settings
+    if (req.body.shippingCost !== undefined) {
+      const shippingCost = Number(req.body.shippingCost);
+
+      if (!Number.isFinite(shippingCost) || shippingCost < 0) {
+        return res.status(400).json({
+          message: "هزینه ارسال باید عددی معتبر و غیرمنفی باشد.",
+        });
+      }
+
+      updates.shippingCost = Math.round(shippingCost);
+    }
+
+    if (req.body.freeShippingThreshold !== undefined) {
+      const freeShippingThreshold = Number(
+        req.body.freeShippingThreshold
+      );
+
+      if (
+        !Number.isFinite(freeShippingThreshold) ||
+        freeShippingThreshold < 0
+      ) {
+        return res.status(400).json({
+          message: "حداقل مبلغ ارسال رایگان باید عددی معتبر و غیرمنفی باشد.",
+        });
+      }
+
+      updates.freeShippingThreshold = Math.round(
+        freeShippingThreshold
+      );
+    }
+
+    // Payment methods settings
+    if (req.body.paymentMethods !== undefined) {
+      const incomingMethods = req.body.paymentMethods;
+
+      if (
+        typeof incomingMethods !== "object" ||
+        incomingMethods === null ||
+        Array.isArray(incomingMethods)
+      ) {
+        return res.status(400).json({
+          message: "تنظیمات روش‌های پرداخت معتبر نیست.",
+        });
+      }
+
+      const paymentMethods = {
+        online:
+          incomingMethods.online !== undefined
+            ? incomingMethods.online
+            : currentSettings.paymentMethods?.online ?? true,
+
+        cashOnDelivery:
+          incomingMethods.cashOnDelivery !== undefined
+            ? incomingMethods.cashOnDelivery
+            : currentSettings.paymentMethods?.cashOnDelivery ?? false,
+      };
+
+      if (
+        typeof paymentMethods.online !== "boolean" ||
+        typeof paymentMethods.cashOnDelivery !== "boolean"
+      ) {
+        return res.status(400).json({
+          message: "وضعیت روش‌های پرداخت باید فعال یا غیرفعال باشد.",
+        });
+      }
+
+      if (!paymentMethods.online && !paymentMethods.cashOnDelivery) {
+        return res.status(400).json({
+          message: "حداقل یک روش پرداخت باید فعال باشد.",
+        });
+      }
+
+      updates.paymentMethods = paymentMethods;
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).json({
+        message: "هیچ تنظیماتی برای ذخیره ارسال نشده است.",
+      });
+    }
+
+    const settings = await StoreSettings.findOneAndUpdate(
+      { key: "main" },
+      { $set: updates },
+      {
+        new: true,
+        runValidators: true,
+      }
+    );
+
+    return res.json({
+      message: "تنظیمات فروشگاه ذخیره شد.",
+      settings,
+    });
+  } catch (error) {
+    console.error("Save store settings error:", error);
+
+    return res.status(500).json({
+      message: "ذخیره تنظیمات فروشگاه انجام نشد.",
+    });
+  }
+});
+
+
+// Web Push
 router.get("/push/vapid-public", (req, res) => {
   if (!isPushConfigured()) {
     return res
@@ -85,7 +225,7 @@ router.delete("/push/subscribe", async (req, res) => {
   res.json({ message: "اشتراک اعلان حذف شد." });
 });
 
-// Authenticated server-sent event stream for live order notifications.
+// Server-sent event stream
 router.get("/events", (req, res) => {
   res.set({
     "Content-Type": "text/event-stream; charset=utf-8",
@@ -110,7 +250,7 @@ router.get("/events", (req, res) => {
   });
 });
 
-// Product and category images are stored separately under the public uploads directory.
+// Image uploads
 const configuredProductDir = path.resolve(
   process.env.UPLOAD_DIR || path.join(__dirname, "../../uploads/products")
 );
@@ -231,6 +371,7 @@ router.post(
   handleImageUpload(categoryUpload, "categories")
 );
 
+// Dashboard stats
 router.get("/stats", async (req, res) => {
   const [products, orders, pending, revenue] = await Promise.all([
     Product.countDocuments(),
@@ -262,10 +403,7 @@ router.post("/products", async (req, res) => {
       packagingCost: Math.max(0, Number(req.body.packagingCost) || 0),
       weightOptions: (req.body.weightOptions || []).map((option) => ({
         ...option,
-        packagingCost: Math.max(
-          0,
-          Number(option.packagingCost) || 0
-        ),
+        packagingCost: Math.max(0, Number(option.packagingCost) || 0),
       })),
     };
 
@@ -289,10 +427,7 @@ router.put("/products/:id", async (req, res) => {
       packagingCost: Math.max(0, Number(req.body.packagingCost) || 0),
       weightOptions: (req.body.weightOptions || []).map((option) => ({
         ...option,
-        packagingCost: Math.max(
-          0,
-          Number(option.packagingCost) || 0
-        ),
+        packagingCost: Math.max(0, Number(option.packagingCost) || 0),
       })),
     };
 
@@ -358,6 +493,7 @@ router.get("/orders", async (req, res) => {
   res.json(await Order.find().sort("-createdAt"));
 });
 
+// Update order fulfillment status
 router.patch("/orders/:id/status", async (req, res) => {
   const allowed = [
     "pending",
@@ -375,7 +511,7 @@ router.patch("/orders/:id/status", async (req, res) => {
   const order = await Order.findByIdAndUpdate(
     req.params.id,
     { status: req.body.status },
-    { new: true }
+    { new: true, runValidators: true }
   );
 
   if (!order) {
@@ -384,5 +520,53 @@ router.patch("/orders/:id/status", async (req, res) => {
 
   res.json(order);
 });
+
+// Update payment status independently from order status
+// Update payment status independently from order status
+
+router.patch("/orders/:id/payment", async (req, res) => {
+  const allowed = ["pending", "unpaid", "paid"];
+
+  if (!allowed.includes(req.body.paymentStatus)) {
+    return res.status(400).json({
+      message: "وضعیت پرداخت نامعتبر است.",
+    });
+  }
+
+  const order = await Order.findById(req.params.id);
+
+  if (!order) {
+    return res.status(404).json({
+      message: "سفارش پیدا نشد.",
+    });
+  }
+
+  if (
+    order.paymentMethod === "cash_on_delivery" &&
+    req.body.paymentStatus === "pending"
+  ) {
+    return res.status(400).json({
+      message: "برای پرداخت در محل، وضعیت در انتظار تأیید قابل استفاده نیست.",
+    });
+  }
+
+  order.paymentStatus = req.body.paymentStatus;
+
+  // با تأیید پرداخت، سفارش نیز تأیید می‌شود.
+  if (req.body.paymentStatus === "paid") {
+    order.status = "confirmed";
+  }
+
+  await order.save();
+
+  return res.json({
+    message:
+      req.body.paymentStatus === "paid"
+        ? "پرداخت تأیید شد و وضعیت سفارش به تأیید شده تغییر کرد."
+        : "وضعیت پرداخت سفارش به‌روزرسانی شد.",
+    order,
+  });
+});
+
 
 module.exports = router;

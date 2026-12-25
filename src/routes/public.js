@@ -1,15 +1,82 @@
+
 const router = require("express").Router();
 const Product = require("../models/Product");
 const Category = require("../models/Category");
 const Order = require("../models/Order");
+const StoreSettings = require("../models/StoreSettings");
 const { sendNewOrderPush } = require("../services/push");
+
+// Get public shipping settings
+router.get("/settings/shipping", async (_req, res) => {
+  try {
+    const settings = await StoreSettings.findOneAndUpdate(
+      { key: "main" },
+      {
+        $setOnInsert: {
+          shippingCost: 75000,
+          freeShippingThreshold: 1500000,
+          paymentMethods: {
+            online: true,
+            cashOnDelivery: false,
+          },
+        },
+      },
+      { new: true, upsert: true, setDefaultsOnInsert: true }
+    ).select("shippingCost freeShippingThreshold");
+
+    res.json({
+      shippingCost: settings.shippingCost,
+      freeShippingThreshold: settings.freeShippingThreshold,
+    });
+  } catch (error) {
+    console.error("Shipping settings error:", error);
+    res.status(500).json({
+      message: "دریافت تنظیمات ارسال ناموفق بود.",
+    });
+  }
+});
+
+// Get active payment methods
+router.get("/settings/payment-methods", async (_req, res) => {
+  try {
+    const settings = await StoreSettings.findOneAndUpdate(
+      { key: "main" },
+      {
+        $setOnInsert: {
+          shippingCost: 75000,
+          freeShippingThreshold: 1500000,
+          paymentMethods: {
+            online: true,
+            cashOnDelivery: false,
+          },
+        },
+      },
+      { new: true, upsert: true, setDefaultsOnInsert: true }
+    ).select("paymentMethods");
+
+    res.json({
+      paymentMethods: {
+        online: settings.paymentMethods?.online ?? true,
+        cashOnDelivery:
+          settings.paymentMethods?.cashOnDelivery ?? false,
+      },
+    });
+  } catch (error) {
+    console.error("Payment methods settings error:", error);
+    res.status(500).json({
+      message: "دریافت تنظیمات روش‌های پرداخت ناموفق بود.",
+    });
+  }
+});
 
 // Categories
 router.get("/categories", async (req, res) => {
   try {
     res.json(await Category.find().sort("name"));
   } catch (error) {
-    res.status(500).json({ message: "دریافت دسته‌بندی‌ها ناموفق بود." });
+    res.status(500).json({
+      message: "دریافت دسته‌بندی‌ها ناموفق بود.",
+    });
   }
 });
 
@@ -31,13 +98,17 @@ router.get("/products", async (req, res) => {
         if (product.saleType === "weight") {
           const prices = (product.weightOptions || []).map(
             (option) =>
-              Number(option.price || 0) + Number(option.packagingCost || 0)
+              Number(option.price || 0) +
+              Number(option.packagingCost || 0)
           );
 
           return prices.length ? Math.min(...prices) : 0;
         }
 
-        return Number(product.price || 0) + Number(product.packagingCost || 0);
+        return (
+          Number(product.price || 0) +
+          Number(product.packagingCost || 0)
+        );
       };
 
       products.sort((a, b) => {
@@ -50,7 +121,9 @@ router.get("/products", async (req, res) => {
 
     res.json(products);
   } catch (error) {
-    res.status(500).json({ message: "دریافت محصولات ناموفق بود." });
+    res.status(500).json({
+      message: "دریافت محصولات ناموفق بود.",
+    });
   }
 });
 
@@ -75,7 +148,9 @@ router.get("/products/:id", async (req, res) => {
 
     res.json(product);
   } catch (error) {
-    res.status(500).json({ message: "دریافت محصول ناموفق بود." });
+    res.status(500).json({
+      message: "دریافت محصول ناموفق بود.",
+    });
   }
 });
 
@@ -100,6 +175,50 @@ router.post("/orders", async (req, res) => {
       });
     }
 
+    // Validate payment method
+    const allowedPaymentMethods = ["online", "cash_on_delivery"];
+
+    if (!allowedPaymentMethods.includes(paymentMethod)) {
+      return res.status(400).json({
+        message: "روش پرداخت انتخاب‌شده معتبر نیست.",
+      });
+    }
+
+    // Read current payment settings from database
+    const storeSettings = await StoreSettings.findOneAndUpdate(
+      { key: "main" },
+      {
+        $setOnInsert: {
+          shippingCost: 75000,
+          freeShippingThreshold: 1500000,
+          paymentMethods: {
+            online: true,
+            cashOnDelivery: false,
+          },
+        },
+      },
+      { new: true, upsert: true, setDefaultsOnInsert: true }
+    );
+
+    const activePaymentMethods = {
+      online: storeSettings.paymentMethods?.online ?? true,
+      cashOnDelivery:
+        storeSettings.paymentMethods?.cashOnDelivery ?? false,
+    };
+
+    // Reject disabled payment methods
+    const isPaymentMethodEnabled =
+  paymentMethod === "online"
+    ? activePaymentMethods.online
+    : activePaymentMethods.cashOnDelivery;
+
+if (!isPaymentMethodEnabled) {
+  return res.status(400).json({
+    message:
+      "این روش پرداخت در حال حاضر غیرفعال است. لطفاً روش دیگری انتخاب کنید.",
+  });
+}
+
     // Validate product IDs and quantities
     for (const item of items) {
       if (
@@ -112,7 +231,10 @@ router.post("/orders", async (req, res) => {
         });
       }
 
-      if (item.variantId && !/^[0-9a-fA-F]{24}$/.test(String(item.variantId))) {
+      if (
+        item.variantId &&
+        !/^[0-9a-fA-F]{24}$/.test(String(item.variantId))
+      ) {
         return res.status(400).json({
           message: "گزینه وزن انتخاب‌شده معتبر نیست.",
         });
@@ -120,7 +242,9 @@ router.post("/orders", async (req, res) => {
     }
 
     const productIds = [
-      ...new Set(items.map((item) => String(item.productId).toLowerCase())),
+      ...new Set(
+        items.map((item) => String(item.productId).toLowerCase())
+      ),
     ];
 
     const products = await Product.find({
@@ -135,16 +259,20 @@ router.post("/orders", async (req, res) => {
     }
 
     const productMap = new Map(
-      products.map((product) => [product._id.toString().toLowerCase(), product])
+      products.map((product) => [
+        product._id.toString().toLowerCase(),
+        product,
+      ])
     );
 
     const orderItems = [];
-
-    // Aggregate stock requirements for duplicate items
     const stockRequirements = new Map();
 
+    // Prepare order items and aggregate stock requirements
     for (const item of items) {
-      const product = productMap.get(String(item.productId).toLowerCase());
+      const product = productMap.get(
+        String(item.productId).toLowerCase()
+      );
 
       const quantity = Number(item.quantity);
 
@@ -157,19 +285,21 @@ router.post("/orders", async (req, res) => {
 
         if (!option) {
           throw Object.assign(
-            new Error(`وزن انتخاب‌شده برای ${product.name} معتبر نیست.`),
+            new Error(
+              `وزن انتخاب‌شده برای ${product.name} معتبر نیست.`
+            ),
             { status: 400 }
           );
         }
 
-        // Product price + selected weight packaging cost
-        price = Number(option.price) + Number(option.packagingCost || 0);
+        price =
+          Number(option.price) +
+          Number(option.packagingCost || 0);
 
         variantId = option._id.toString();
         variantLabel = option.label;
 
         const key = `${product._id}:${variantId}`;
-
         const existing = stockRequirements.get(key);
 
         if (existing) {
@@ -185,16 +315,18 @@ router.post("/orders", async (req, res) => {
       } else {
         if (item.variantId) {
           throw Object.assign(
-            new Error(`گزینه انتخاب‌شده برای ${product.name} معتبر نیست.`),
+            new Error(
+              `گزینه انتخاب‌شده برای ${product.name} معتبر نیست.`
+            ),
             { status: 400 }
           );
         }
 
-        // Product price + product packaging cost
-        price = Number(product.price) + Number(product.packagingCost || 0);
+        price =
+          Number(product.price) +
+          Number(product.packagingCost || 0);
 
         const key = `${product._id}:piece`;
-
         const existing = stockRequirements.get(key);
 
         if (existing) {
@@ -220,7 +352,7 @@ router.post("/orders", async (req, res) => {
       });
     }
 
-    // Check and decrease stock atomically for each item
+    // Check and decrease stock
     for (const requirement of stockRequirements.values()) {
       let updated;
 
@@ -264,20 +396,23 @@ router.post("/orders", async (req, res) => {
         );
       }
 
-      // Keep successful stock updates for possible compensation
       updatedStocks.push(requirement);
     }
 
-    // Calculate order totals
+    // Calculate totals
     const subtotal = orderItems.reduce(
       (sum, item) => sum + item.price * item.quantity,
       0
     );
 
-    const shipping = subtotal >= 1500000 ? 0 : 75000;
+    const shipping =
+      subtotal >= Number(storeSettings.freeShippingThreshold || 0)
+        ? 0
+        : Number(storeSettings.shippingCost || 0);
+
     const total = subtotal + shipping;
 
-    // Save order
+    // Create order
     createdOrder = await Order.create({
       orderNumber: `KH-${Date.now().toString().slice(-8)}`,
       customer,
@@ -285,11 +420,13 @@ router.post("/orders", async (req, res) => {
       subtotal,
       shipping,
       total,
-      paymentMethod: paymentMethod || "cash_on_delivery",
+      paymentMethod,
+      paymentStatus:
+        paymentMethod === "online" ? "pending" : "unpaid",
       note: note || "",
     });
 
-    // Prepare admin notification
+    // Admin notification payload
     const event = {
       _id: createdOrder._id,
       orderNumber: createdOrder.orderNumber,
@@ -299,6 +436,7 @@ router.post("/orders", async (req, res) => {
       shipping: createdOrder.shipping,
       total: createdOrder.total,
       paymentMethod: createdOrder.paymentMethod,
+      paymentStatus: createdOrder.paymentStatus,
       status: createdOrder.status,
       note: createdOrder.note,
       createdAt: createdOrder.createdAt,
@@ -308,7 +446,8 @@ router.post("/orders", async (req, res) => {
     const adminStreams = req.app.locals.adminStreams;
 
     if (adminStreams) {
-      const payload = `event: order:new\ndata: ${JSON.stringify(event)}\n\n`;
+      const payload =
+        `event: order:new\ndata: ${JSON.stringify(event)}\n\n`;
 
       for (const client of adminStreams) {
         try {
@@ -323,13 +462,18 @@ router.post("/orders", async (req, res) => {
     Promise.resolve()
       .then(() => sendNewOrderPush(event))
       .catch((error) => {
-        console.error("Could not send new-order push:", error.message);
+        console.error(
+          "Could not send new-order push:",
+          error.message
+        );
       });
 
     return res.status(201).json({
       message: "سفارش شما با موفقیت ثبت شد.",
       orderNumber: createdOrder.orderNumber,
       total: createdOrder.total,
+      paymentMethod: createdOrder.paymentMethod,
+      paymentStatus: createdOrder.paymentStatus,
     });
   } catch (error) {
     console.error("Order creation error:", error);
